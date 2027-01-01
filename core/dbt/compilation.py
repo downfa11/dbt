@@ -722,14 +722,22 @@ class Compiler:
         # 1. The foreign key node has a defer_relation (from previous state)
         # 2. The --defer flag is set
         # 3. The foreign key node is NOT being built in the current run
-        #    (i.e., not in selected_node_ids)
-        # This mirrors the logic in RuntimeRefResolver.create_relation() for
-        # model body refs, ensuring FK constraints behave consistently.
+        # 4. State is favored, or the relation does not exist in the current target
+        # Keep FK constraints consistent with model body refs while preserving
+        # the selected-node guard for models that have not been built yet.
         if (
             hasattr(foreign_key_node, "defer_relation")
             and foreign_key_node.defer_relation
             and self.config.args.defer
             and foreign_key_node.unique_id not in self.selected_node_ids
+            and (
+                self.config.args.favor_state
+                or not adapter.get_relation(
+                    foreign_key_node.database,
+                    foreign_key_node.schema,
+                    foreign_key_node.identifier,
+                )
+            )
         ):
             return str(adapter.Relation.create_from(self.config, foreign_key_node.defer_relation))
         else:

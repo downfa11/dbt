@@ -1,0 +1,6 @@
+kind: Fixes
+body: Respect favor-state and existing target relations when deferring foreign key constraints.
+time: 2027-01-01T21:50:22.38315+09:00
+custom:
+    Author: downfa11
+    Issue: "12949"

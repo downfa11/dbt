@@ -5,10 +5,81 @@ from unittest import mock
 
 import pytest
 
-from dbt.compilation import Graph, Linker
+from dbt.compilation import Compiler, Graph, Linker
+from dbt.contracts.graph.nodes import SourceDefinition
 from dbt.graph.cli import parse_difference
 from dbt.graph.queue import GraphQueue
 from dbt.graph.selector import NodeSelector
+from tests.unit.utils.manifest import make_model
+
+
+@pytest.mark.parametrize("defer", [False, True])
+@pytest.mark.parametrize("favor_state", [False, True])
+@pytest.mark.parametrize("selected", [False, True])
+@pytest.mark.parametrize("relation_exists", [False, True])
+@pytest.mark.parametrize("has_defer_relation", [False, True])
+def test_foreign_key_constraint_deferral(
+    defer: bool,
+    favor_state: bool,
+    selected: bool,
+    relation_exists: bool,
+    has_defer_relation: bool,
+) -> None:
+    target = make_model("pkg", "parent", "select 1")
+    state_target = make_model("pkg", "parent", "select 1")
+    target.database = "ci"
+    state_target.database = "prod"
+    target.defer_relation = state_target if has_defer_relation else None
+    node = make_model("pkg", "child", "select 1", refs=[target])
+    manifest = mock.Mock()
+    manifest.find_node_from_ref_or_source.return_value = target
+    config = mock.Mock()
+    config.args.defer = defer
+    config.args.favor_state = favor_state
+    compiler = Compiler(config)
+    compiler.selected_node_ids = {target.unique_id} if selected else set()
+    adapter = mock.Mock()
+    adapter.get_relation.return_value = mock.Mock() if relation_exists else None
+    adapter.Relation.create_from.side_effect = lambda config, relation: relation.database
+
+    with mock.patch("dbt.compilation.get_adapter", return_value=adapter):
+        result = compiler._compile_relation_for_foreign_key_constraint_to(
+            manifest, node, "ref('parent')"
+        )
+
+    should_defer = (
+        has_defer_relation and defer and not selected and (favor_state or not relation_exists)
+    )
+    assert result == ("prod" if should_defer else "ci")
+    if has_defer_relation and defer and not selected and not favor_state:
+        adapter.get_relation.assert_called_once_with(
+            target.database, target.schema, target.identifier
+        )
+    else:
+        adapter.get_relation.assert_not_called()
+
+
+def test_foreign_key_constraint_source_is_not_deferred(
+    basic_parsed_source_definition_object: SourceDefinition,
+) -> None:
+    source = basic_parsed_source_definition_object
+    node = make_model("pkg", "child", "select 1")
+    manifest = mock.Mock()
+    manifest.find_node_from_ref_or_source.return_value = source
+    config = mock.Mock()
+    config.args.defer = True
+    config.args.favor_state = True
+    adapter = mock.Mock()
+    adapter.Relation.create_from.return_value = "source_relation"
+
+    with mock.patch("dbt.compilation.get_adapter", return_value=adapter):
+        result = Compiler(config)._compile_relation_for_foreign_key_constraint_to(
+            manifest, node, "source('my_source', 'my_source_table')"
+        )
+
+    assert result == "source_relation"
+    adapter.Relation.create_from.assert_called_once_with(config, source)
+    adapter.get_relation.assert_not_called()
 
 
 def _mock_manifest(nodes):
